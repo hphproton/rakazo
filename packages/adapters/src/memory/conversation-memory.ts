@@ -8,11 +8,13 @@ import { memoryRetainTurnJob } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import {
+  conversationModeOf,
   effectiveMemoryScope,
   isPartialReplyClientNonce,
   loadMessageAuthor,
   loadMessageAuthors,
   partialReplyClientNonce,
+  spaceIsShared,
   storedMessageBlocks,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -215,7 +217,13 @@ export async function retainRunConversation(
   if (!run?.sourceMessageId) return done;
   const thread = await deps.prisma.thread.findUnique({
     where: { id: run.threadId },
-    select: { botId: true, groupId: true, spaceId: true, historyCompactionGeneration: true },
+    select: {
+      botId: true,
+      groupId: true,
+      memberUserId: true,
+      spaceId: true,
+      historyCompactionGeneration: true,
+    },
   });
   if (!thread || thread.spaceId !== run.spaceId || (thread.botId !== run.botId && !thread.groupId))
     return done;
@@ -250,7 +258,7 @@ export async function retainRunConversation(
     }),
     deps.prisma.bot.findUnique({
       where: { id: run.botId },
-      select: { name: true, memoryScope: true, userId: true },
+      select: { name: true, memoryScope: true, userId: true, conversationMode: true },
     }),
   ]);
   // A cleared thread no longer has the message the turn answered.
@@ -292,7 +300,14 @@ export async function retainRunConversation(
       ...humans.flatMap((message) => (message.authorUserId ? [message.authorUserId] : [])),
     ]),
   ];
-  if (authorIds.length > 1) {
+  // A shared bot chat or group can have one speaker in this window and another later, so keep
+  // each person's name even when this retain only saw one author. A one-to-one chat still omits it.
+  const multiPersonChat =
+    inGroup ||
+    (!thread.memberUserId &&
+      conversationModeOf(bot) === "shared" &&
+      (await spaceIsShared(deps.prisma, run.spaceId)));
+  if (multiPersonChat || authorIds.length > 1) {
     const authors = await loadMessageAuthors(deps.prisma, authorIds);
     for (const message of humans) {
       message.speaker = message.authorUserId

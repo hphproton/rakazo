@@ -1015,6 +1015,93 @@ describe("Hindsight conversations", () => {
     expect(fake.requests).toEqual([]);
   });
 
+  it.each(["direct", "group"] as const)(
+    "keeps each speaker's name across sequential %s retains",
+    async (conversation) => {
+      const fake = hindsightFake();
+      const memory = provider(fake.fetch);
+      await memory.retainConversation?.(
+        {
+          ...turn,
+          conversation,
+          userName: "Alice",
+          runId: "run-alice",
+          turns: [
+            {
+              role: "user",
+              content: "I prefer tea.",
+              timestamp: "2026-11-11T10:00:00.000Z",
+              speaker: "Alice",
+            },
+            { role: "assistant", content: "Noted.", timestamp: "2026-11-11T10:00:01.000Z" },
+          ],
+        },
+        context,
+      );
+      await memory.retainConversation?.(
+        {
+          ...turn,
+          conversation,
+          userName: "Bob",
+          runId: "run-bob",
+          turns: [
+            {
+              role: "user",
+              content: "I prefer coffee.",
+              timestamp: "2026-11-11T10:01:00.000Z",
+              speaker: "Bob",
+            },
+            { role: "assistant", content: "Noted.", timestamp: "2026-11-11T10:01:01.000Z" },
+          ],
+        },
+        context,
+      );
+      const stored = writes(fake.requests).map((request) => request.body?.items);
+      expect(stored).toEqual([
+        [
+          expect.objectContaining({
+            content: JSON.stringify([
+              {
+                role: "user",
+                content: "Alice: I prefer tea.",
+                timestamp: "2026-11-11T10:00:00.000Z",
+              },
+              {
+                role: "assistant",
+                content: "Assistant: Noted.",
+                timestamp: "2026-11-11T10:00:01.000Z",
+              },
+            ]),
+            context:
+              conversation === "group"
+                ? "Group chat in Rakazo with Alice and Ada"
+                : "Conversation in Rakazo with Alice and Ada",
+          }),
+        ],
+        [
+          expect.objectContaining({
+            content: JSON.stringify([
+              {
+                role: "user",
+                content: "Bob: I prefer coffee.",
+                timestamp: "2026-11-11T10:01:00.000Z",
+              },
+              {
+                role: "assistant",
+                content: "Assistant: Noted.",
+                timestamp: "2026-11-11T10:01:01.000Z",
+              },
+            ]),
+            context:
+              conversation === "group"
+                ? "Group chat in Rakazo with Bob and Ada"
+                : "Conversation in Rakazo with Bob and Ada",
+          }),
+        ],
+      ]);
+    },
+  );
+
   it("describes direct chats, messages between bots and group chats", async () => {
     const fake = hindsightFake();
     const memory = provider(fake.fetch);

@@ -165,7 +165,7 @@ export interface SemanticMemoryConversationTurn {
   content: string;
   /** ISO 8601. */
   timestamp: string;
-  /** Who said it, when not the person or this bot: another bot in a group chat or a bot message. */
+  /** Who said it: a person in a shared or group chat, another bot, or a bot message. */
   speaker?: string;
 }
 

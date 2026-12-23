@@ -205,6 +205,7 @@ function harness(
     sourceMessageId?: string;
     memoryScope?: string | null;
     defaultScope?: "isolated" | "shared";
+    spaceMembers?: number;
     /** The thread was deleted. */
     threadGone?: boolean;
   } = {},
@@ -231,6 +232,7 @@ function harness(
               botId: options.groupId ? null : "bot-1",
               spaceId: "space-1",
               groupId: options.groupId ?? null,
+              memberUserId: null,
               historyCompactionGeneration: generations.shift() ?? 3,
             },
       ),
@@ -255,7 +257,12 @@ function harness(
     bot: {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
         where.id === "bot-1"
-          ? { name: "Ada", memoryScope: options.memoryScope ?? null, userId: "user-1" }
+          ? {
+              name: "Ada",
+              memoryScope: options.memoryScope ?? null,
+              userId: "user-1",
+              conversationMode: "shared",
+            }
           : null,
       ),
       findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) => {
@@ -267,6 +274,9 @@ function harness(
       findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
         where.id.in.includes("user-2") ? [{ id: "user-2", name: "Sam" }] : [],
       ),
+    },
+    spaceMember: {
+      count: vi.fn(async () => options.spaceMembers ?? 1),
     },
   };
   const deps = {
@@ -585,6 +595,90 @@ describe("retainRunConversation", () => {
     );
   });
 
+  it("omits speaker on a one-to-one direct chat with a single speaker", async () => {
+    const { deps, provider } = harness();
+    await retainRunConversation(deps, "run-1");
+    const [request] = provider.retainConversation.mock.calls[0] as unknown as [
+      { turns: Array<{ role: string; speaker?: string }> },
+    ];
+    expect(request.turns.find((said) => said.role === "user")).toEqual(
+      expect.objectContaining({ content: "I'm moving to Lisbon." }),
+    );
+    expect(request.turns.find((said) => said.role === "user")?.speaker).toBeUndefined();
+  });
+
+  it.each([
+    ["a shared bot chat", { spaceMembers: 2 }],
+    ["a group chat", { groupId: "group-1" }],
+  ] as const)("keeps each speaker's name across sequential runs in %s", async (_case, chat) => {
+    for (const [authorUserId, name, text] of [
+      ["user-alice", "Alice", "I prefer tea."],
+      ["user-bob", "Bob", "I prefer coffee."],
+    ] as const) {
+      const { deps, prisma, provider } = harness({
+        ...chat,
+        sourceMessageId: "said",
+        messages: [
+          message({ id: "said", seq: 1, role: "user", authorUserId }, text),
+          message({ id: "reply", seq: 2, role: "bot", botId: "bot-1", runId: "run-1" }, "Noted."),
+        ],
+      });
+      prisma.user.findMany.mockImplementation(async ({ where }) =>
+        [
+          { id: "user-alice", name: "Alice" },
+          { id: "user-bob", name: "Bob" },
+        ].filter((user) => where.id.in.includes(user.id)),
+      );
+      await retainRunConversation(deps, "run-1");
+      expect(provider.retainConversation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userName: name,
+          conversation: "groupId" in chat ? "group" : "direct",
+          turns: [turn("user", text, 1, name), turn("assistant", "Noted.", 2)],
+        }),
+        expect.any(Object),
+      );
+    }
+  });
+
+  it.each([
+    ["a shared bot chat", { spaceMembers: 2 }],
+    ["a group chat", { groupId: "group-1" }],
+  ] as const)("falls back when a speaker is unnamed in %s", async (_case, chat) => {
+    const unnamed = harness({
+      ...chat,
+      sourceMessageId: "said",
+      messages: [
+        message({ id: "said", seq: 1, role: "user", authorUserId: "user-alice" }, "Hello."),
+        message({ id: "reply", seq: 2, role: "bot", botId: "bot-1", runId: "run-1" }, "Hi."),
+      ],
+    });
+    unnamed.prisma.user.findMany.mockResolvedValue([{ id: "user-alice", name: "" }]);
+    await retainRunConversation(unnamed.deps, "run-1");
+    expect(unnamed.provider.retainConversation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        turns: [turn("user", "Hello.", 1, "another person"), turn("assistant", "Hi.", 2)],
+      }),
+      expect.any(Object),
+    );
+
+    const missing = harness({
+      ...chat,
+      sourceMessageId: "said",
+      messages: [
+        message({ id: "said", seq: 1, role: "user" }, "Hello."),
+        message({ id: "reply", seq: 2, role: "bot", botId: "bot-1", runId: "run-1" }, "Hi."),
+      ],
+    });
+    await retainRunConversation(missing.deps, "run-1");
+    expect(missing.provider.retainConversation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        turns: [turn("user", "Hello.", 1, "another person"), turn("assistant", "Hi.", 2)],
+      }),
+      expect.any(Object),
+    );
+  });
+
   it("sends the person's words and the replies with names, scope and generation", async () => {
     const { deps, provider } = harness();
     await retainRunConversation(deps, "run-1");
@@ -694,7 +788,7 @@ describe("retainRunConversation", () => {
       expect.objectContaining({
         turns: [
           turn("user", "A finding from a page.\n\nAn imported note.", 2, "Bea"),
-          turn("user", "What did you find?", 3),
+          turn("user", "What did you find?", 3, "another person"),
           turn("assistant", "Here is the finding.", 4),
         ],
       }),
@@ -809,7 +903,7 @@ describe("retainRunConversation", () => {
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: [
-          turn("user", "Remember the launch date.", 1),
+          turn("user", "Remember the launch date.", 1, "another person"),
           turn("assistant", "The launch is in April.", 222),
         ],
       }),
@@ -846,7 +940,7 @@ describe("retainRunConversation", () => {
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: [
-          turn("user", [cut("c"), cut("d"), cut("e")].join("\n\n"), 5),
+          turn("user", [cut("c"), cut("d"), cut("e")].join("\n\n"), 5, "another person"),
           turn("assistant", "Done.", 6),
         ],
       }),
@@ -905,7 +999,7 @@ describe("retainRunConversation", () => {
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: [
-          turn("user", "Ada, draft all five sections.", 1),
+          turn("user", "Ada, draft all five sections.", 1, "another person"),
           turn("assistant", [long("s"), long("t")].join("\n\n"), 6),
         ],
       }),
@@ -925,7 +1019,10 @@ describe("retainRunConversation", () => {
     await retainRunConversation(deps, "run-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
-        turns: [turn("user", `${"x".repeat(7_999)} […]`, 1), turn("assistant", "Ok.", 2)],
+        turns: [
+          turn("user", `${"x".repeat(7_999)} […]`, 1, "another person"),
+          turn("assistant", "Ok.", 2),
+        ],
       }),
       expect.any(Object),
     );
