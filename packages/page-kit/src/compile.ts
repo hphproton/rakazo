@@ -176,12 +176,24 @@ export function pageLiveBindings(source: string): Record<string, PageLiveBinding
  * Of a list source it keeps only that it is one.
  */
 export function declaredSources(source: string): string {
+  const visible = declaredVisible(source);
+  if (!visible) return "";
+  return `globalThis.__rakazoPageSources=${JSON.stringify(visible)};`;
+}
+
+/** The snapshots the viewer is given, as JSON, without the compiler assignment around them. */
+export function declaredSourcesJson(source: string): string {
+  const visible = declaredVisible(source);
+  return visible ? JSON.stringify(visible) : "";
+}
+
+function declaredVisible(source: string): Record<string, unknown> | null {
   const declared = declaredObject(source);
-  if (!declared) return "";
+  if (!declared) return null;
   pageWidget(source);
   const bindings = pageLiveBindings(source);
   const collections = pageCollectionBindings(source);
-  const visible = Object.fromEntries(
+  return Object.fromEntries(
     Object.entries(declared).map(([id, entry]) => {
       if (collections[id]) return [id, { collection: true }];
       const live = bindings[id];
@@ -190,7 +202,6 @@ export function declaredSources(source: string): string {
       return [id, { ...rest, live: { refreshSeconds: live.refreshSeconds } }];
     }),
   );
-  return `globalThis.__rakazoPageSources=${JSON.stringify(visible)};`;
 }
 
 /**

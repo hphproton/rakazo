@@ -8,6 +8,7 @@ import { TokenType } from "sucrase/dist/parser/tokenizer/types.js";
 import {
   compilePageSource,
   declaredSources,
+  declaredSourcesJson,
   pageCollectionBindings,
   pageViewerCode,
 } from "./compile.js";
@@ -81,6 +82,17 @@ const DECLARATION_ROLES: ReadonlySet<IdentifierRole | null> = new Set([
   IdentifierRole.ObjectShorthandBlockScopedDeclaration,
   IdentifierRole.ImportDeclaration,
 ]);
+
+/**
+ * The page text a secret scan should read: the source, the declared snapshots as stored for the
+ * viewer, and the compiled body. The compiler's own preamble is left out, so a run secret that
+ * only matches that fixed text does not refuse the page.
+ */
+export function pageSecretScanParts(source: string): string[] {
+  const declared = declaredSourcesJson(source);
+  const compiled = compilePageSource(source);
+  return declared ? [source, declared, compiled] : [source, compiled];
+}
 
 /**
  * Catches mistakes before the user sees the page, with line numbers the bot can act on. It is

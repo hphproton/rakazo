@@ -956,3 +956,74 @@ describe("refreshing a page's data", () => {
     expect(tx.pageVersion.create).not.toHaveBeenCalled();
   });
 });
+
+describe("page-sources secret scan", () => {
+  const declared = (body = "Hello", sources: unknown = {}) =>
+    `/* page-sources ${JSON.stringify(sources)} */\nexport default function Page() { return <div>${body}</div>; }`;
+  const escapedDeclared = `/* page-sources {"k":"FAKE\\u005fESC_SECRET"} */\nexport default function Page() { return <div>Hello</div>; }`;
+
+  it("save-page-sources-not-refused-for-preamble", async () => {
+    const tx = { page: { create: vi.fn(async () => ({ id: "page-1", title: "Hello" })) } };
+    const result = (await pageTools.save_page!(
+      context(tx, undefined, ["rakazo"]),
+      call({ title: "Hello", source: declared() }),
+    )) as Record<string, unknown>;
+    expect(result).toMatchObject({ pageId: "page-1", version: 1, title: "Hello" });
+    expect(result.error).toBeUndefined();
+    expect(tx.page.create).toHaveBeenCalledTimes(1);
+    expect(tx.page.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        versions: {
+          create: expect.objectContaining({
+            code: expect.stringContaining("globalThis.__rakazoPageSources="),
+          }),
+        },
+      }),
+    });
+  });
+
+  it("holds a link-shared declared page when a run secret only matches the compiler preamble", async () => {
+    const held = request({ pageId: "page-1", source: declared("Bye") });
+    const ctx = context({}, { currentVersion: 1, visibility: "link" }, ["rakazo"]);
+    (
+      ctx as { deps: { prisma: { page: { findFirst: () => Promise<unknown> } } } }
+    ).deps.prisma.page.findFirst = async () => ({
+      title: "Plan",
+      visibility: "link",
+      currentVersion: 1,
+      versions: [{ source: declared("Hello") }],
+    });
+    await holdSharedPageSave(ctx, held as never);
+    expect(held.heldForApproval).toBe(true);
+  });
+
+  it.each([
+    ["source", declared("rakazo"), ["rakazo"]],
+    ["declared value", declared("Hello", { k: "rakazo" }), ["rakazo"]],
+    ["escaped declared value", escapedDeclared, ["FAKE_ESC_SECRET"]],
+  ] as const)("still refuses a page whose %s contains a secret", async (_where, page, secrets) => {
+    const tx = { page: { create: vi.fn(async () => ({ id: "page-1", title: "Hello" })) } };
+    const result = (await pageTools.save_page!(
+      context(tx, undefined, [...secrets]),
+      call({ title: "Hello", source: page }),
+    )) as Record<string, unknown>;
+    expect(result).toMatchObject({ unchanged: true, error: expect.stringMatching(/secret/) });
+    expect(tx.page.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["source", declared("rakazo"), ["rakazo"]],
+    ["declared value", declared("Hello", { k: "rakazo" }), ["rakazo"]],
+    ["escaped declared value", escapedDeclared, ["FAKE_ESC_SECRET"]],
+  ] as const)(
+    "does not hold a shared page whose %s contains a secret",
+    async (_where, page, secrets) => {
+      const held = request({ pageId: "page-1", source: page });
+      await holdSharedPageSave(
+        context({}, { currentVersion: 1, visibility: "link" }, [...secrets]),
+        held as never,
+      );
+      expect(held.heldForApproval).toBe(false);
+    },
+  );
+});
